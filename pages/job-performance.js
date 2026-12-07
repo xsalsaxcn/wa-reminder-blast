@@ -867,153 +867,248 @@ function JobCard({ item, onMetricClick, onManualRunDone }) {
 
 const JOBS_PER_PAGE = 10
 
-// NOTIVA_JP_INLINE_ARCHIVE_20261207: display-only historical snapshot.
-// Separated from live rows, summary, job actions and sender/worker.
-function ArchivedHistoryInline({ filters }) {
-  const [archivePage, setArchivePage] = useState(1)
-  const [archiveData, setArchiveData] = useState(null)
-  const [archiveLoading, setArchiveLoading] = useState(false)
-  const [archiveError, setArchiveError] = useState('')
-  const updatedOnly = filters.date_basis === 'updated'
+// NOTIVA_JP_UNIFIED_HISTORY_V2: One chronological card list, 10 cards/page.
+// Snapshot rows are never passed to JobCard or to a send/detail/export endpoint.
+// Archive data stays server-side in the existing read-only archive API.
+function SnapshotHistoryCard({ job }) {
+  function snapNumber(value) {
+    const number = Number(value)
+    if (!Number.isFinite(number)) return '—'
+    return number === 0 ? '0*' : number.toLocaleString('id-ID')
+  }
 
+  const details = [
+    ['Target', snapNumber(job.target)],
+    ['Sent (arsip)', snapNumber(job.sent)],
+    ['Delivered', '—'],
+    ['Read', '—'],
+    ['Failed', snapNumber(job.failed)],
+    ['Interest Rate', '—'],
+    ['Avg Response', '—']
+  ]
+  const secondary = [
+    ['Replies', snapNumber(job.replies)],
+    ['Interested', snapNumber(job.interested)],
+    ['No Response', '—'],
+    ['Need Response', '—'],
+    ['Follow-up', snapNumber(job.follow_up)],
+    ['Not Int.', snapNumber(job.not_interested)],
+    ['Opt-out', snapNumber(job.opt_out)],
+    ['Hot Lead', snapNumber(job.hot_lead)],
+    ['Score', '—']
+  ]
+
+  const createdAt = job.created_at ? new Date(job.created_at) : null
+  const when = createdAt && Number.isFinite(createdAt.getTime())
+    ? createdAt.toLocaleString('id-ID', {
+        timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', year: 'numeric',
+        hour: '2-digit', minute: '2-digit'
+      }) + ' WIB'
+    : 'Tanggal tidak tersedia'
+
+  return (
+    <article className="rounded-3xl border border-amber-200 bg-white p-5 shadow-sm">
+      <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
+        <div className="min-w-0 xl:max-w-[360px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="break-words text-lg font-black text-slate-900">{job.name || 'Campaign arsip'}</h3>
+            <span className="rounded-full bg-cyan-50 px-3 py-1 text-xs font-black text-cyan-700 ring-1 ring-cyan-200">{job.type || '-'}</span>
+            <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-black text-amber-900 ring-1 ring-amber-300">Snapshot · Read Only</span>
+            <span className={'rounded-full px-3 py-1 text-xs font-black ring-1 ' + statusClass(job.status)}>{job.status || '-'}</span>
+          </div>
+          <p className="mt-2 text-xs font-semibold text-amber-800">Status saat ekspor historis, bukan status live.</p>
+          <p className="mt-2 text-xs text-slate-500">{when}</p>
+          <p className="mt-1 break-all text-xs text-slate-400">{job.id}</p>
+        </div>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:w-[820px] xl:grid-cols-7">
+          {details.map(([label, value]) => <MiniStat key={label} label={label} value={value} />)}
+        </div>
+      </div>
+      <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-9">
+        {secondary.map(([label, value]) => <MiniStat key={label} label={label} value={value} />)}
+      </div>
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-amber-50 px-4 py-3">
+        <p className="text-xs font-semibold text-amber-800">Biaya tercatat pada ekspor</p>
+        <p className="text-sm font-black text-slate-900">{formatRupiah(job.estimated_cost_idr)}</p>
+      </div>
+      <p className="mt-3 text-xs leading-relaxed text-amber-800">
+        *Angka 0 pada snapshot mungkin berarti data ekspor belum lengkap, bukan tidak ada aktivitas.
+        Delivered, Read, respons, dan Score tidak tersedia sebagai metrik terverifikasi.
+        {job.has_detail ? ' Ada ekspor detail lokal yang tidak ditampilkan di aplikasi.' : ''}
+        {' '}Tidak ada Run Background, buka detail live, atau kirim ulang untuk job arsip.
+      </p>
+    </article>
+  )
+}
+
+function UnifiedJobHistory({ filters, liveRows, livePaging, liveLoading, liveError, buildLiveQuery, onMetricClick, onManualRunDone }) {
+  const [combinedPage, setCombinedPage] = useState(1)
+  const [combinedView, setCombinedView] = useState({ loading: true, rows: [], error: '', hasNext: false, liveTotal: 0, archiveTotal: 0 })
+  const mergeCacheRef = useRef(null)
+
+  // The parent already fetched live page 1 for the original KPI. Reuse it.
+  // Fetch subsequent 10-row live pages only if user navigates deep into combined history.
   useEffect(function () {
-    if (updatedOnly) {
-      setArchiveData(null)
-      setArchiveError('')
-      setArchiveLoading(false)
+    if (liveLoading) return
+    if (liveError) {
+      setCombinedView({ loading: false, rows: [], error: liveError, hasNext: false, liveTotal: 0, archiveTotal: 0 })
       return
     }
     const controller = new AbortController()
-    const params = new URLSearchParams()
-    params.set('page', String(archivePage))
-    for (const field of ['start', 'end', 'type', 'status', 'search']) {
-      if (filters[field]) params.set(field, filters[field])
+    const requested = combinedPage * JOBS_PER_PAGE
+    const filterKey = [filters.start, filters.end, filters.type, filters.status, filters.search].join('|')
+
+    if (!mergeCacheRef.current || mergeCacheRef.current.filterKey !== filterKey) {
+      mergeCacheRef.current = {
+        filterKey,
+        seen: new Set(),
+        merged: [],
+        live: {
+          items: liveRows.map(normalizeRow), cursor: 0, page: 2,
+          ended: !livePaging.has_next, total: Number(livePaging.total_jobs || 0)
+        },
+        archive: { items: [], cursor: 0, page: 1, ended: false, total: 0 }
+      }
     }
-    setArchiveLoading(true)
-    setArchiveError('')
-    setArchiveData(null)
-    fetch('/api/job-performance/archive?' + params.toString(), {
-      method: 'GET',
-      cache: 'no-store',
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json' },
-      signal: controller.signal
+    const cache = mergeCacheRef.current
+    setCombinedView((old) => ({ ...old, loading: true, error: '' }))
+
+    async function fetchJson(url) {
+      const response = await fetch(url, {
+        method: 'GET', cache: 'no-store', credentials: 'same-origin',
+        headers: { Accept: 'application/json' }, signal: controller.signal
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok || data.success === false) throw new Error(data.message || 'Gagal memuat daftar job.')
+      return data
+    }
+
+    async function needHead(source) {
+      const stream = cache[source]
+      while (stream.cursor >= stream.items.length && !stream.ended) {
+        if (stream.page > 1000) throw new Error('Batas pagination aman tercapai.')
+        const nextPage = stream.page
+        let data
+        if (source === 'archive') {
+          const params = new URLSearchParams()
+          params.set('page', String(nextPage))
+          for (const field of ['start', 'end', 'type', 'status', 'search']) {
+            if (filters[field]) params.set(field, filters[field])
+          }
+          data = await fetchJson('/api/job-performance/archive?' + params.toString())
+          if (data.archive_snapshot !== true || data.is_live_data !== false) {
+            throw new Error('Respons arsip tidak memiliki penanda read-only yang valid.')
+          }
+        } else {
+          data = await fetchJson('/api/job-performance/list?' + buildLiveQuery(nextPage, true, filters))
+        }
+        if (!Array.isArray(data.items) || !data.pagination ||
+            Number(data.pagination.page_size) !== JOBS_PER_PAGE ||
+            data.items.length > JOBS_PER_PAGE || Number(data.pagination.page) !== nextPage) {
+          throw new Error('Format pagination server tidak sesuai; daftar tidak digabungkan.')
+        }
+        if (!data.items.length && data.pagination.has_next) {
+          throw new Error('Pagination server tidak konsisten; proses dihentikan.')
+        }
+        stream.items.push(...(source === 'live' ? data.items.map(normalizeRow) : data.items))
+        stream.page = nextPage + 1
+        stream.total = Number(data.pagination.total_jobs || 0)
+        stream.ended = !data.pagination.has_next
+      }
+      return stream.cursor < stream.items.length ? stream.items[stream.cursor] : null
+    }
+
+    async function buildWindow() {
+      // One extra row is used to determine whether the Next button is enabled.
+      while (cache.merged.length < requested + 1) {
+        const liveHead = await needHead('live')
+        const archiveHead = await needHead('archive')
+        if (!liveHead && !archiveHead) break
+        const liveTime = liveHead ? Date.parse(liveHead.createdAt || '') : -Infinity
+        const archiveTime = archiveHead ? Date.parse(archiveHead.created_at || '') : -Infinity
+        const chooseLive = Boolean(liveHead) && (!archiveHead || liveTime >= archiveTime)
+        const source = chooseLive ? 'live' : 'archive'
+        const item = source === 'live' ? liveHead : archiveHead
+        cache[source].cursor += 1
+        const id = String(source === 'live' ? item.id : item.id || '')
+        if (id && cache.seen.has(id)) continue
+        if (id) cache.seen.add(id)
+        cache.merged.push({ source, item })
+      }
+      if (controller.signal.aborted) return
+      setCombinedView({
+        loading: false,
+        rows: cache.merged.slice((combinedPage - 1) * JOBS_PER_PAGE, requested),
+        hasNext: cache.merged.length > requested,
+        liveTotal: cache.live.total,
+        archiveTotal: cache.archive.total,
+        error: ''
+      })
+    }
+
+    buildWindow().catch(function (err) {
+      if (controller.signal.aborted) return
+      setCombinedView({
+        loading: false,
+        rows: liveRows.map(normalizeRow).slice(0, JOBS_PER_PAGE).map(item => ({ source: 'live', item })),
+        hasNext: false,
+        liveTotal: Number(livePaging.total_jobs || 0),
+        archiveTotal: 0,
+        error: (err && err.name === 'AbortError') ? 'Permintaan dibatalkan.' : (err.message || 'Gagal menggabungkan job.')
+      })
     })
-      .then(async function (response) {
-        const result = await response.json().catch(function () { return {} })
-        if (!response.ok || result.success !== true) {
-          throw new Error(result.message || 'Gagal membaca arsip historis.')
-        }
-        if (result.archive_snapshot !== true || result.is_live_data !== false ||
-            !Array.isArray(result.items) || !result.pagination ||
-            Number(result.pagination.page_size) !== 10 || result.items.length > 10) {
-          throw new Error('Format respons arsip tidak sesuai. Data tidak ditampilkan.')
-        }
-        return result
-      })
-      .then(function (result) {
-        if (!controller.signal.aborted) setArchiveData(result)
-      })
-      .catch(function (err) {
-        if (!controller.signal.aborted) {
-          setArchiveData(null)
-          setArchiveError(err.message || 'Gagal membaca arsip historis.')
-        }
-      })
-      .finally(function () {
-        if (!controller.signal.aborted) setArchiveLoading(false)
-      })
     return function () { controller.abort() }
-  }, [archivePage, updatedOnly, filters.start, filters.end, filters.type, filters.status, filters.search])
+  }, [combinedPage, filters.start, filters.end, filters.type, filters.status, filters.search, liveLoading, liveError])
 
-  const archivedItems = archiveData?.items || []
-  const archivePaging = archiveData?.pagination || {}
-  const filteredArchiveCount = Number(archivePaging.total_jobs || 0)
-
+  const from = (combinedPage - 1) * JOBS_PER_PAGE + 1
   return (
-    <section id="recovered-history-inline" className="mb-6 rounded-3xl border border-amber-200 bg-amber-50/40 p-4 sm:p-5">
+    <section id="job-history-combined" className="mt-5">
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-black text-slate-900">Recovered History <span className="text-sm font-semibold text-amber-800">· Snapshot historis</span></h2>
-          <p className="mt-1 text-xs leading-relaxed text-slate-600">
-            Mengikuti Date Range, Status, Type, dan Search di atas. Angka dari ekspor lama, bukan metrik live; nilai 0 mungkin belum lengkap.
-            Tidak ada pengiriman ulang, background run, detail live, atau ekspor kontak di bagian ini.
+          <h2 className="text-lg font-black text-slate-900">Daftar Job Performance <span className="text-sm font-semibold text-amber-800">· Live + Recovered Snapshot</span></h2>
+          <p className="mt-1 text-xs text-slate-500">
+            Satu Date Range, urut dari tanggal dibuat terbaru, maksimal 10 kartu per halaman.
+            Kartu snapshot tidak bisa menjalankan pengiriman, detail live, atau export kontak.
           </p>
         </div>
-        {!updatedOnly && !archiveLoading && !archiveError && archiveData ? (
-          <span className="rounded-full border border-amber-300 bg-white px-3 py-1.5 text-xs font-bold text-amber-900">
-            {filteredArchiveCount} job arsip sesuai filter
-          </span>
+        {!combinedView.loading && !combinedView.error ? (
+          <p className="rounded-full bg-white px-3 py-1.5 text-xs font-bold text-slate-700 ring-1 ring-slate-200">
+            {combinedView.liveTotal} live + {combinedView.archiveTotal} snapshot (sesuai filter)
+          </p>
         ) : null}
       </div>
-      {updatedOnly ? (
-        <p className="rounded-xl border border-amber-200 bg-white p-4 text-sm text-amber-900">
-          Arsip lama hanya mempunyai tanggal dibuat (created_at), bukan updated_at.
-          Pilih <b>Tanggal dibuat (default)</b> di filter atas untuk melihat recovered history pada Date Range yang sama.
+      {combinedView.error ? (
+        <p className="mb-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+          Gagal menggabungkan history: {combinedView.error}. Job live yang sudah dimuat tetap ditampilkan tanpa menyatakan arsip hilang.
         </p>
       ) : null}
-      {!updatedOnly && archiveLoading ? (
-        <p className="rounded-xl bg-white p-4 text-sm text-slate-500">Memuat job arsip sesuai filter...</p>
+      {combinedView.loading ? (
+        <p className="rounded-2xl bg-white p-5 text-sm text-slate-500">Memuat daftar gabungan per 10 job...</p>
       ) : null}
-      {!updatedOnly && archiveError ? (
-        <p className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{archiveError}</p>
+      {!combinedView.loading && !combinedView.rows.length ? (
+        <p className="rounded-2xl bg-white p-5 text-sm text-slate-500">Tidak ada job yang sesuai filter tanggal, status, tipe, atau pencarian.</p>
       ) : null}
-      {!updatedOnly && !archiveLoading && !archiveError && archiveData && archivedItems.length === 0 ? (
-        <p className="rounded-xl bg-white p-4 text-sm text-slate-500">Tidak ada job arsip yang sesuai dengan filter ini.</p>
-      ) : null}
-      {!updatedOnly && !archiveLoading && !archiveError && archivedItems.length ? (
-        <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-          {archivedItems.map(function (job) {
-            const snapshotDate = new Date(job.created_at)
-            const when = Number.isFinite(snapshotDate.getTime())
-              ? snapshotDate.toLocaleString('id-ID', {
-                  timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', year: 'numeric',
-                  hour: '2-digit', minute: '2-digit'
-                }) + ' WIB'
-              : '-'
-            return (
-              <article key={job.id} className="rounded-2xl border border-amber-100 bg-white p-4 shadow-sm">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <h3 className="break-words text-base font-black text-slate-900">{job.name}</h3>
-                  <span className="rounded-full bg-amber-100 px-2.5 py-1 text-[11px] font-bold text-amber-900">SNAPSHOT · READ ONLY</span>
-                </div>
-                <p className="mt-1 text-xs text-slate-500">{when} · {job.type} · status saat ekspor: {job.status}</p>
-                <p className="mt-1 break-all text-[11px] text-slate-400">{job.id}</p>
-                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {[
-                    ['Target tercatat', job.target],
-                    ['Sent tercatat', job.sent],
-                    ['Failed tercatat', job.failed],
-                    ['Replies tercatat', job.replies]
-                  ].map(function (metric) {
-                    return (
-                      <div key={metric[0]} className="rounded-xl bg-slate-50 p-2.5">
-                        <p className="text-[11px] text-slate-500">{metric[0]}</p>
-                        <p className="mt-1 text-base font-bold text-slate-900">{toNumber(metric[1]).toLocaleString('id-ID')}</p>
-                      </div>
-                    )
-                  })}
-                </div>
-                <p className="mt-3 text-xs text-slate-500">
-                  Biaya pada snapshot: {formatRupiah(job.estimated_cost_idr)} · Ekspor detail lokal: {job.has_detail ? 'Ada, tidak ditampilkan online' : 'Tidak ditemukan'}
-                </p>
-              </article>
-            )
+      {!combinedView.loading && combinedView.rows.length ? (
+        <div className="space-y-4">
+          {combinedView.rows.map(function ({ source, item }, index) {
+            if (source === 'archive') return <SnapshotHistoryCard key={'snapshot-' + item.id} job={item} />
+            return <JobCard key={'live-' + (item.id || index)} item={item} onMetricClick={onMetricClick} onManualRunDone={onManualRunDone} />
           })}
         </div>
       ) : null}
-      {!updatedOnly && !archiveLoading && !archiveError && archiveData && filteredArchiveCount > 0 ? (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white p-3 text-sm text-slate-600">
-          <span>Arsip: {filteredArchiveCount} job · 10 job per halaman (terpisah dari halaman live)</span>
+      {!combinedView.loading && combinedView.rows.length ? (
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white p-4 shadow-sm">
+          <p className="text-sm text-slate-600">Menampilkan {from}–{from + combinedView.rows.length - 1} · maksimal 10 job/halaman</p>
           <div className="flex items-center gap-2">
-            <button type="button" disabled={!archivePaging.has_prev} onClick={() => setArchivePage((p) => Math.max(1, p - 1))}
-              className="rounded-lg border border-slate-200 px-3 py-2 font-bold disabled:opacity-40">Sebelumnya</button>
-            <span className="text-xs font-bold">{archivePaging.page} / {archivePaging.total_pages}</span>
-            <button type="button" disabled={!archivePaging.has_next} onClick={() => setArchivePage((p) => p + 1)}
-              className="rounded-lg bg-slate-900 px-3 py-2 font-bold text-white disabled:opacity-40">Berikutnya</button>
+            <button type="button" disabled={combinedPage === 1 || Boolean(combinedView.error)} onClick={() => setCombinedPage((p) => Math.max(1, p - 1))}
+              className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-bold disabled:opacity-40">Sebelumnya</button>
+            <span className="text-sm font-bold">Halaman {combinedPage}</span>
+            <button type="button" disabled={!combinedView.hasNext || Boolean(combinedView.error)} onClick={() => setCombinedPage((p) => p + 1)}
+              className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-bold text-white disabled:opacity-40">Berikutnya</button>
           </div>
         </div>
       ) : null}
+      <p className="mt-3 text-xs text-slate-500">KPI di bagian atas hanya menghitung Job Performance Live yang masih ada di database. Snapshot arsip tidak dimasukkan ke KPI live.</p>
     </section>
   )
 }
@@ -1027,6 +1122,7 @@ export default function JobPerformancePage() {
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailError, setDetailError] = useState('')
   const [page, setPage] = useState(1)
+  const [unifiedRefreshKey, setUnifiedRefreshKey] = useState(0)
   const [pagination, setPagination] = useState({
     page: 1,
     page_size: JOBS_PER_PAGE,
@@ -1205,6 +1301,7 @@ export default function JobPerformancePage() {
       return
     }
 
+    setUnifiedRefreshKey((value) => value + 1)
     setFilters(selected)
     void loadData(1, { filterOverride: selected })
   }
@@ -1373,7 +1470,7 @@ export default function JobPerformancePage() {
                 Avg Response = waktu rata-rata CS membalas setelah customer reply.
               </p>
               <p className="mt-1 text-xs font-semibold text-cyan-700">
-                Maksimal 10 job per halaman agar loading cepat. Ringkasan mengikuti halaman aktif.
+                Maksimal 10 kartu per halaman. KPI di bawah tetap mengikuti data live dari API asli.
               </p>
             </div>
 
@@ -1392,7 +1489,7 @@ export default function JobPerformancePage() {
 
               <button
                 type="button"
-                onClick={() => loadData(1)}
+                onClick={() => { setUnifiedRefreshKey((value) => value + 1); loadData(1) }}
                 disabled={loading}
                 className="rounded-2xl bg-slate-900 px-5 py-3 text-sm font-bold text-white shadow-sm hover:bg-slate-700 disabled:bg-slate-300"
               >
@@ -1543,10 +1640,11 @@ export default function JobPerformancePage() {
               {filters.start || filters.end
                 ? `Periode aktif: ${filters.start || 'Awal'} sampai ${filters.end || 'Sekarang'}`
                 : 'Periode aktif: Semua tanggal'}
-              {' · '}{pagination.total_jobs} job · 10 job per halaman
+              {' · '}{pagination.total_jobs} job LIVE · snapshot tampil pada daftar di bawah
             </p>
           </div>
 
+          <p className="mb-2 text-xs font-bold text-slate-600">KPI LIVE · tidak mencakup snapshot hasil recovery. Ringkasan live tetap mengikuti API Job Performance asli.</p>
           <section className="mb-5 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-11">
             <MetricCard label="Jobs" value={safeSummary.jobs} />
             <MetricCard label="Target" value={safeSummary.target} />
@@ -1561,16 +1659,26 @@ export default function JobPerformancePage() {
             <MetricCard label="Est. Cost" value={formatRupiah(safeSummary.cost)} />
           </section>
 
-          {/* NOTIVA_JP_INLINE_ARCHIVE_20261207: same filters, separate immutable snapshot metrics. */}
-          <ArchivedHistoryInline
-            key={[filters.start, filters.end, filters.date_basis, filters.type, filters.status, filters.search].join('|')}
-            filters={filters}
-          />
-
-          <div className="mb-3 text-sm font-bold text-slate-700">
-            Job Performance Live <span className="text-xs font-normal text-slate-500">· metrik dan aksi pengiriman asli tidak berubah</span>
-          </div>
-
+          {/* NOTIVA_JP_UNIFIED_HISTORY_V2: one card timeline, original live metrics remain unchanged. */}
+          {filters.date_basis !== 'updated' ? (
+            <UnifiedJobHistory
+              key={[filters.start, filters.end, filters.type, filters.status, filters.search, unifiedRefreshKey].join('|')}
+              filters={filters}
+              liveRows={rows}
+              livePaging={pagination}
+              liveLoading={loading}
+              liveError={error}
+              buildLiveQuery={buildQuery}
+              onMetricClick={openMetricDetail}
+              onManualRunDone={() => { setUnifiedRefreshKey((value) => value + 1); loadData(1) }}
+            />
+          ) : (
+            <>
+              <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                Filter Terakhir diperbarui hanya berlaku untuk job live, karena snapshot ekspor tidak mempunyai updated_at.
+                Gunakan Tanggal dibuat untuk melihat kartu live dan snapshot di satu daftar.
+              </div>
+              <div className="mb-3 text-sm font-bold text-slate-700">Job Performance Live · berdasarkan updated_at</div>
           {error ? (
             <div className="mb-5 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
               {error}
@@ -1645,6 +1753,8 @@ export default function JobPerformancePage() {
               </div>
             </div>
           ) : null}
+            </>
+          )}
         </div>
       </main>
 
