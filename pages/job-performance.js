@@ -871,37 +871,40 @@ const JOBS_PER_PAGE = 10
 // Snapshot rows are never passed to JobCard or to a send/detail/export endpoint.
 // Archive data stays server-side in the existing read-only archive API.
 function SnapshotHistoryCard({ job }) {
-  const obs = job.observed_metrics && job.observed_metrics.coverage === 'export_only_1000_cap_possible'
-    ? job.observed_metrics : null
-  function observed(value) { return Number(value).toLocaleString('id-ID') + '¹' }
-
-  function snapNumber(value) {
+  const archiveNumber = (value) => {
+    if (value === undefined || value === null || String(value).trim() === '') return '—'
     const number = Number(value)
-    if (!Number.isFinite(number)) return '—'
+    if (!Number.isFinite(number) || number < 0) return '—'
     return number === 0 ? '0*' : number.toLocaleString('id-ID')
   }
-
-  const details = [
-    ['Target', snapNumber(job.target)],
-    ['Sent (item arsip)', obs ? observed(obs.item_sent) : snapNumber(job.sent)],
-    ['Delivered', obs ? observed(obs.delivered) : '—'],
-    ['Read', obs ? observed(obs.read) : '—'],
-    ['Failed', snapNumber(job.failed)],
-    ['Interest Rate', '—'],
-    ['Avg Response', '—']
+  const observed = job.observed_metrics && job.observed_metrics.coverage === 'export_only_1000_cap_possible'
+    ? job.observed_metrics : null
+  const observedCount = (key) => {
+    const value = observed && observed[key]
+    if (value === undefined || value === null || value === '') return '—'
+    const num = Number(value)
+    return Number.isFinite(num) && num >= 0 ? num.toLocaleString('id-ID') + '¹' : '—'
+  }
+  const primary = [
+    { label: 'Target', value: archiveNumber(job.target) },
+    { label: 'Accepted', value: '—', className: 'text-cyan-700' },
+    { label: 'Delivered', value: observedCount('delivered'), className: 'text-emerald-700' },
+    { label: 'Read', value: observedCount('read'), className: 'text-blue-700' },
+    { label: 'Failed', value: archiveNumber(job.failed), className: 'text-red-700' },
+    { label: 'Interest Rate', value: '—', className: 'text-blue-700' },
+    { label: 'Avg Response', value: '—', className: 'text-orange-700' }
   ]
   const secondary = [
-    ['Replies', obs ? observed(obs.has_reply) : snapNumber(job.replies)],
-    ['Interested', snapNumber(job.interested)],
-    ['No Response', '—'],
-    ['Need Response', '—'],
-    ['Follow-up', snapNumber(job.follow_up)],
-    ['Not Int.', snapNumber(job.not_interested)],
-    ['Opt-out', snapNumber(job.opt_out)],
-    ['Hot Lead', snapNumber(job.hot_lead)],
-    ['Score', '—']
+    { label: 'Replies', value: observed ? observedCount('has_reply') : archiveNumber(job.replies), className: 'text-blue-700' },
+    { label: 'Interested', value: archiveNumber(job.interested), className: 'text-emerald-700' },
+    { label: 'No Response', value: '—', className: 'text-slate-700' },
+    { label: 'Need Response', value: '—', className: 'text-orange-700' },
+    { label: 'Follow-up', value: archiveNumber(job.follow_up), className: 'text-amber-700' },
+    { label: 'Not Int.', value: archiveNumber(job.not_interested), className: 'text-red-700' },
+    { label: 'Opt-out', value: archiveNumber(job.opt_out), className: 'text-slate-700' },
+    { label: 'Hot Lead', value: archiveNumber(job.hot_lead), className: 'text-emerald-700' },
+    { label: 'Score', value: '—', className: 'text-slate-900' }
   ]
-
   const createdAt = job.created_at ? new Date(job.created_at) : null
   const when = createdAt && Number.isFinite(createdAt.getTime())
     ? createdAt.toLocaleString('id-ID', {
@@ -909,49 +912,76 @@ function SnapshotHistoryCard({ job }) {
         hour: '2-digit', minute: '2-digit'
       }) + ' WIB'
     : 'Tanggal tidak tersedia'
-
+  const exportButtons = [
+    { label: 'Export Semua', className: 'bg-white text-slate-400 ring-1 ring-slate-200' },
+    { label: 'Sudah Baca', className: 'bg-emerald-100 text-emerald-400' },
+    { label: 'Belum Baca', className: 'bg-amber-100 text-amber-400' },
+    { label: 'Reply', className: 'bg-blue-100 text-blue-400' },
+    { label: 'Read No Reply', className: 'bg-purple-100 text-purple-400' }
+  ]
   return (
-    <article className="rounded-3xl border border-amber-200 bg-white p-5 shadow-sm">
+    <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
-        <div className="min-w-0 xl:max-w-[360px]">
+        <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="break-words text-lg font-black text-slate-900">{job.name || 'Campaign arsip'}</h3>
-            <span className="rounded-full bg-cyan-50 px-3 py-1 text-xs font-black text-cyan-700 ring-1 ring-cyan-200">{job.type || '-'}</span>
-            <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-black text-amber-900 ring-1 ring-amber-300">Snapshot · Read Only</span>
+            <h3 className="max-w-full truncate text-lg font-black text-slate-900">{job.name || 'Campaign arsip'}</h3>
+            <span className={'rounded-full px-3 py-1 text-xs font-black ring-1 ' + typeClass(job.type)}>{job.type || '-'}</span>
             <span className={'rounded-full px-3 py-1 text-xs font-black ring-1 ' + statusClass(job.status)}>{job.status || '-'}</span>
+            <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-black text-amber-900 ring-1 ring-amber-300">SNAPSHOT · READ ONLY</span>
+            <button type="button" disabled title="Job arsip tidak dapat dikirim ulang" className="cursor-not-allowed rounded-full bg-slate-200 px-3 py-1 text-xs font-black text-slate-500">Run Background</button>
           </div>
-          <p className="mt-2 text-xs font-semibold text-amber-800">Status saat ekspor historis, bukan status live.</p>
-          <p className="mt-2 text-xs text-slate-500">{when}</p>
+          <p className="mt-2 text-xs font-semibold text-amber-800">Status saat ekspor, bukan status live. Pengiriman ulang dikunci.</p>
+          <p className="mt-2 text-xs text-slate-400">{when}</p>
           <p className="mt-1 break-all text-xs text-slate-400">{job.id}</p>
+          <p className="mt-1 text-xs text-slate-400">Database: tidak tercatat pada arsip ringkasan</p>
+          <p className="mt-2 text-xs font-semibold text-slate-600">Sent pada ringkasan lama: <span className="font-black">{archiveNumber(job.sent)}</span></p>
+          {observed ? <p className="mt-1 text-xs font-semibold text-amber-700">Send item teramati: {observedCount('item_sent')} (bukan Meta Accepted)</p> : null}
         </div>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:w-[820px] xl:grid-cols-7">
-          {details.map(([label, value]) => <MiniStat key={label} label={label} value={value} />)}
+          {primary.map((stat) => <MiniStat key={stat.label} label={stat.label} value={stat.value} className={stat.className} />)}
         </div>
       </div>
       <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-9">
-        {secondary.map(([label, value]) => <MiniStat key={label} label={label} value={value} />)}
+        {secondary.map((stat) => <MiniStat key={stat.label} label={stat.label} value={stat.value} className={stat.className} />)}
       </div>
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-amber-50 px-4 py-3">
-        <p className="text-xs font-semibold text-amber-800">Biaya tercatat pada ekspor</p>
+      <div className="mt-4 rounded-2xl border border-cyan-100 bg-cyan-50 px-4 py-4">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div>
+            <p className="text-xs font-black uppercase tracking-wide text-cyan-700">Export Data Job Ini</p>
+            <p className="mt-1 text-xs text-cyan-700">Ekspor kontak historis belum tersedia untuk semua job. Tombol dikunci sampai data tervalidasi.</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {exportButtons.map((button) => (
+              <button key={button.label} type="button" disabled title="Data kontak arsip belum tersedia untuk ekspor server" className={'cursor-not-allowed rounded-xl px-3 py-2 text-xs font-black opacity-70 ' + button.className}>
+                {button.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-slate-50 px-4 py-3">
+        <p className="text-xs text-slate-500">Cost estimate (snapshot)</p>
         <p className="text-sm font-black text-slate-900">{formatRupiah(job.estimated_cost_idr)}</p>
       </div>
-      {obs ? (
+      {observed ? (
         <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-950">
-          <strong>Bukti ekspor per kontak · {obs.observed_on} (bukan total final job)</strong>
-          <div className="mt-2 grid grid-cols-2 gap-2 md:grid-cols-3">
-            <span>Baris ekspor: <b>{observed(obs.export_rows)}</b></span>
-            <span>Status delivery sent: <b>{observed(obs.status_sent)}</b></span>
-            <span>Flag balasan: <b>{observed(obs.has_reply)}</b></span>
+          <strong>Bukti CSV per kontak · {observed.observed_on || 'tanggal ekspor tidak diketahui'} · OBSERVASI, BUKAN TOTAL</strong>
+          <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <span>Baris ekspor: <b>{observedCount('export_rows')}</b></span>
+            <span>Status delivery sent: <b>{observedCount('status_sent')}</b></span>
+            <span>Send item sent: <b>{observedCount('item_sent')}</b></span>
+            <span>Flag balasan: <b>{observedCount('has_reply')}</b></span>
           </div>
-          <p className="mt-2">¹ Hanya jumlah teramati di 1.000 baris CSV; ekspor mungkin dibatasi 1.000 baris. Sent (item arsip) adalah status send item, bukan Meta Accepted. Read dan Delivered adalah status per baris; Replies adalah flag balasan, bukan metrik Replies live. Target dan Failed dari ringkasan tetap belum terverifikasi.</p>
         </div>
       ) : null}
-      <p className="mt-3 text-xs leading-relaxed text-amber-800">
-        *Angka 0 dari ekspor ringkasan mungkin berarti belum lengkap, bukan tidak ada aktivitas.
-        {obs ? ' Angka bertanda ¹ hanyalah observasi CSV, bukan total job.' : ' Delivered, Read, dan Replies final belum tersedia sebagai metrik terverifikasi.'}
-        Tidak ada Run Background, detail live, atau kirim ulang untuk snapshot.
-      </p>
-    </article>
+      <div className="mt-3 rounded-2xl border border-amber-100 bg-white px-4 py-3 text-xs leading-relaxed text-slate-600">
+        <b>Snapshot historis:</b> angka dengan * mungkin tidak lengkap; tanda — berarti data belum terverifikasi.
+        Metrik Accepted, Delivered, Read, No Response, Need Response, dan Score tidak disamakan dengan hitungan live tanpa bukti per kontak.
+        {observed ? ' Angka bertanda ¹ berasal dari ekspor kontak (maksimal 1.000 baris terlihat), bukan total final job. Delivered/Read adalah status ekspor, Replies adalah flag balasan, dan Send Item bukan Meta Accepted.' : ''}
+        {job.has_detail ? ' Sebagian detail kontak tersimpan sebagai ekspor lokal terpisah.' : ''}
+        {' '}Buka detail live, export kontak, dan pengiriman ulang tidak tersedia untuk arsip.
+      </div>
+    </div>
   )
 }
 
