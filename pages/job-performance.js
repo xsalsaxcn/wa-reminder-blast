@@ -890,6 +890,7 @@ export default function JobPerformancePage() {
   const [filters, setFilters] = useState({
     start: '',
     end: '',
+    date_basis: 'created',
     type: '',
     status: '',
     search: ''
@@ -898,6 +899,7 @@ export default function JobPerformancePage() {
   const [draftFilters, setDraftFilters] = useState({
     start: '',
     end: '',
+    date_basis: 'created',
     type: '',
     status: '',
     search: ''
@@ -911,6 +913,8 @@ export default function JobPerformancePage() {
 
     if (activeFilters.start) params.set('start', activeFilters.start)
     if (activeFilters.end) params.set('end', activeFilters.end)
+    // NOTIVA_JP_HISTORY_PROTECT_20261207_V1: only opt in to updated_at filter.
+    if (activeFilters.date_basis === 'updated') params.set('date_basis', 'updated')
     if (activeFilters.type) params.set('type', activeFilters.type)
     if (activeFilters.status) params.set('status', activeFilters.status)
     if (activeFilters.search) params.set('search', activeFilters.search)
@@ -1039,6 +1043,7 @@ export default function JobPerformancePage() {
     const selected = {
       start: nextFilters.start || '',
       end: nextFilters.end || '',
+      date_basis: nextFilters.date_basis === 'updated' ? 'updated' : 'created',
       type: nextFilters.type || '',
       status: nextFilters.status || '',
       search: (nextFilters.search || '').trim()
@@ -1057,6 +1062,7 @@ export default function JobPerformancePage() {
     const allDates = {
       start: '',
       end: '',
+      date_basis: 'created',
       type: '',
       status: '',
       search: ''
@@ -1243,6 +1249,24 @@ export default function JobPerformancePage() {
           <section className="mb-5 grid gap-3 md:grid-cols-2 xl:grid-cols-5">
             <div>
               <label className="mb-1 block text-xs font-bold text-slate-500">
+                Berdasarkan tanggal
+              </label>
+              <select
+                value={draftFilters.date_basis}
+                onChange={function (e) {
+                  setDraftFilters({
+                    ...draftFilters,
+                    date_basis: e.target.value
+                  })
+                }}
+                className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none"
+              >
+                <option value="created">Tanggal dibuat (default)</option>
+                <option value="updated">Terakhir diperbarui</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-bold text-slate-500">
                 Start
               </label>
               <input
@@ -1359,6 +1383,8 @@ export default function JobPerformancePage() {
               Tampilkan Semua History
             </button>
             <p className="text-xs text-slate-500">
+              {filters.date_basis === 'updated' ? 'Terakhir diperbarui' : 'Tanggal dibuat'}
+              {' · '}
               {filters.start || filters.end
                 ? `Periode aktif: ${filters.start || 'Awal'} sampai ${filters.end || 'Sekarang'}`
                 : 'Periode aktif: Semua tanggal'}

@@ -873,14 +873,17 @@ function safeSearchTerm(value) {
 function applyJobFilters(query, req) {
   const start = toJakartaBoundary(req.query.start, false)
   const end = toJakartaBoundary(req.query.end, true)
+  // NOTIVA_JP_HISTORY_PROTECT_20261207_V1: opt-in history date basis.
+  // Default remains created_at so existing queries/metrics do not change.
+  const dateField = req.query.date_basis === 'updated' ? 'updated_at' : 'created_at'
   const type = cleanText(req.query.type).toLowerCase()
   const status = cleanText(req.query.status).toLowerCase()
   const search = safeSearchTerm(req.query.search)
 
   let next = query
 
-  if (start) next = next.gte('created_at', start)
-  if (end) next = next.lte('created_at', end)
+  if (start) next = next.gte(dateField, start)
+  if (end) next = next.lte(dateField, end)
   if (type) next = next.eq('type', type)
   if (status) next = next.eq('status', status)
   if (search) next = next.ilike('name', `%${search}%`)

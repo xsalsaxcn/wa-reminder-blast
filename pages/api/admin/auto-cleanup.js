@@ -130,6 +130,14 @@ export default async function handler(req, res) {
   }
 
   try {
+    // NOTIVA_JP_HISTORY_PROTECT_20261207_V1: temporary historical-data safety lock.
+    // The HF runner still calls this endpoint, but NO cleanup writes run.
+    return res.status(200).json({
+      success: true,
+      skipped: true,
+      history_protected: true,
+      message: 'Auto-cleanup dijeda untuk melindungi seluruh riwayat Job Performance dan log.'
+    })
     const check = await shouldRunCleanup()
 
     if (!check.shouldRun) {

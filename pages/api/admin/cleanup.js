@@ -65,6 +65,13 @@ export default async function handler(req, res) {
   }
 
   try {
+    // NOTIVA_JP_HISTORY_PROTECT_20261207_V1: manual cleanup is locked until archival/retention is reviewed.
+    return res.status(423).json({
+      success: false,
+      skipped: true,
+      history_protected: true,
+      message: 'Cleanup manual dikunci agar history job dan log tidak terhapus.'
+    })
     const logRetentionDays =
       req.body?.logRetentionDays ||
       req.query.logRetentionDays ||
