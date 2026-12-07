@@ -16,19 +16,58 @@ function parseDay(iso) {
   })
 }
 
+// Reason-coded diagnostics contain no payload, token, contact or message data.
+class ArchiveLoadError extends Error {
+  constructor(code) {
+    super(code)
+    this.code = code
+    this.name = 'ArchiveLoadError'
+  }
+}
+
+function archivePayload() {
+  const value = process.env.NOTIVA_JP_ARCHIVE_GZIP_B64
+  if (!value) return null
+  if (typeof value !== 'string') throw new ArchiveLoadError('ARCHIVE_VALUE_INVALID')
+
+  // Vercel CLI input can retain surrounding whitespace/newlines or one quoted layer.
+  // Normalize transport formatting only; the SHA256 still validates the exact JSON bytes.
+  let encoded = value.trim()
+  if ((encoded.startsWith('"') && encoded.endsWith('"')) ||
+      (encoded.startsWith("'") && encoded.endsWith("'"))) {
+    encoded = encoded.slice(1, -1)
+  }
+  encoded = encoded.replace(/\\r\\n|\\r|\\n/g, '').replace(/\s+/g, '')
+  if (!encoded || encoded.length > 100000) throw new ArchiveLoadError('ARCHIVE_PAYLOAD_SIZE')
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded) || encoded.length % 4 !== 0) {
+    throw new ArchiveLoadError('ARCHIVE_BASE64_INVALID')
+  }
+  const compressed = Buffer.from(encoded, 'base64')
+  if (!compressed.length || compressed.toString('base64') !== encoded) {
+    throw new ArchiveLoadError('ARCHIVE_BASE64_INVALID')
+  }
+  return compressed
+}
+
 function loadSnapshot() {
-  const encoded = process.env.NOTIVA_JP_ARCHIVE_GZIP_B64 || ''
-  if (!encoded) return null
-  // Hard cap prevents accidental oversized env data from consuming excessive memory.
-  if (encoded.length > 100000) throw new Error('Archive payload too large')
-  const raw = gunzipSync(Buffer.from(encoded, 'base64'), { maxOutputLength: 250000 }).toString('utf8')
+  const compressed = archivePayload()
+  if (!compressed) return null
+  let raw
+  try {
+    raw = gunzipSync(compressed, { maxOutputLength: 250000 }).toString('utf8')
+  } catch (_) {
+    throw new ArchiveLoadError('ARCHIVE_GZIP_INVALID')
+  }
   const hash = createHash('sha256').update(raw).digest('hex')
-  if (hash !== EXPECTED_ARCHIVE_SHA256) throw new Error('Archive checksum mismatch')
-  const data = JSON.parse(raw)
-  if (!Array.isArray(data) || data.length !== 79) throw new Error('Unexpected archive record count')
+  if (hash !== EXPECTED_ARCHIVE_SHA256) throw new ArchiveLoadError('ARCHIVE_SHA_MISMATCH')
+  let data
+  try { data = JSON.parse(raw) } catch (_) { throw new ArchiveLoadError('ARCHIVE_JSON_INVALID') }
+  if (!Array.isArray(data) || data.length !== 79) throw new ArchiveLoadError('ARCHIVE_COUNT_INVALID')
   const ids = new Set()
   for (const job of data) {
-    if (!job || !/^[0-9a-f-]{36}$/i.test(job.id) || ids.has(job.id)) throw new Error('Invalid/duplicate archive ID')
+    if (!job || !/^[0-9a-f-]{36}$/i.test(job.id) || ids.has(job.id)) {
+      throw new ArchiveLoadError('ARCHIVE_JOB_ID_INVALID')
+    }
     ids.add(job.id)
   }
   return data
@@ -82,7 +121,12 @@ export default async function handler(req, res) {
     })
   } catch (error) {
     if (res.headersSent) return
-    console.error('Archive history request failed (sanitized):', error && error.name)
-    return res.status(500).json({ success: false, message: 'Arsip tidak dapat dibaca. Minta admin memeriksa konfigurasi dan checksum.' })
+    const code = error instanceof ArchiveLoadError ? error.code : 'ARCHIVE_RUNTIME_ERROR'
+    console.error('Archive history request failed (sanitized):', code)
+    return res.status(500).json({
+      success: false,
+      code,
+      message: 'Arsip tidak dapat dibaca (' + code + '). Minta admin memeriksa konfigurasi arsip.'
+    })
   }
 }
