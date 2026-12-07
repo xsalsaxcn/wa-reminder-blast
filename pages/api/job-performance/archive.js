@@ -7,6 +7,53 @@ import { requireRole } from '../../../lib/auth'
 const EXPECTED_ARCHIVE_SHA256 = '7dad3f8908a78f66af7485db35c71a55b1f4224c4c4ccc58f012cb79a9e65871'
 const MAX_PAGE_SIZE = 10
 
+// NOTIVA_JP_METRICS_EVIDENCE_V1: optional, server-side historical CSV observations only.
+// These are counts of rows observed in two exports; NOT full-job or Meta accepted totals.
+const OBSERVATIONS_SHA256 = '5b910e6a19bf243466fc18d3fc408ac9d7fdbfeb748c1be393508470207a7693'
+function loadObservedMetrics(archive) {
+  const value = process.env.NOTIVA_JP_ARCHIVE_METRICS_B64_V1
+  if (!value) return new Map()
+  try {
+    let encoded = value.trim()
+    if ((encoded.startsWith('"') && encoded.endsWith('"')) ||
+        (encoded.startsWith("'") && encoded.endsWith("'"))) encoded = encoded.slice(1, -1)
+    encoded = encoded.replace(/\r\n|\r|\n/g, '').replace(/\s+/g, '')
+    if (!encoded || encoded.length > 12000 || encoded.length % 4 !== 0 ||
+        !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw new Error('invalid-encoding')
+    const rawBytes = Buffer.from(encoded, 'base64')
+    if (rawBytes.toString('base64') !== encoded) throw new Error('invalid-base64')
+    const raw = rawBytes.toString('utf8')
+    if (createHash('sha256').update(raw).digest('hex') !== OBSERVATIONS_SHA256) {
+      throw new Error('invalid-checksum')
+    }
+    const data = JSON.parse(raw)
+    if (data.version !== 1 || !Array.isArray(data.records) || data.records.length !== 2) {
+      throw new Error('invalid-record-count')
+    }
+    const archiveIds = new Set(archive.map((job) => job.id))
+    const map = new Map()
+    for (const record of data.records) {
+      if (!record || !archiveIds.has(record.id) || map.has(record.id) ||
+          record.coverage !== 'export_only_1000_cap_possible' ||
+          !/^2026-10-(27|29)$/.test(record.observed_on)) throw new Error('invalid-job-link')
+      for (const key of ['export_rows', 'item_sent', 'status_sent', 'delivered', 'read', 'has_reply']) {
+        if (!Number.isSafeInteger(record[key]) || record[key] < 0 || record[key] > 1000) {
+          throw new Error('invalid-metric')
+        }
+      }
+      if (record.export_rows !== 1000 || record.item_sent !== 1000 ||
+          record.status_sent + record.delivered + record.read !== record.export_rows ||
+          record.has_reply > record.export_rows) throw new Error('invalid-coverage')
+      map.set(record.id, record)
+    }
+    return map
+  } catch (_) {
+    // Fail closed for evidence only: keep the 79-job archive readable as before.
+    console.error('Archived metrics evidence skipped: checksum/format validation failed')
+    return new Map()
+  }
+}
+
 function parseDay(iso) {
   if (!iso) return ''
   const date = new Date(iso)
@@ -109,6 +156,7 @@ export default async function handler(req, res) {
     const totalPages = Math.max(1, Math.ceil(total / MAX_PAGE_SIZE))
     const safePage = Math.min(page, totalPages)
     const slice = results.slice((safePage - 1) * MAX_PAGE_SIZE, safePage * MAX_PAGE_SIZE)
+    const metrics = loadObservedMetrics(archive)
     return res.status(200).json({
       success: true,
       archive_snapshot: true,
@@ -116,7 +164,7 @@ export default async function handler(req, res) {
       source: 'job_performance (2).csv; historical export',
       warning: 'Status dan angka adalah snapshot ekspor lama, bukan metrik live. Sebagian nilai nol mungkin tidak lengkap.',
       summary: { archive_records: archive.length, october_22_31: archive.filter((job) => { const d = parseDay(job.created_at); return d >= '2026-10-22' && d <= '2026-10-31' }).length, with_detail_export: archive.filter((job) => job.has_detail).length },
-      items: slice,
+      items: slice.map((job) => ({ ...job, observed_metrics: metrics.get(job.id) || null })),
       pagination: { page: safePage, page_size: MAX_PAGE_SIZE, total_jobs: total, total_pages: totalPages, has_prev: safePage > 1, has_next: safePage < totalPages }
     })
   } catch (error) {

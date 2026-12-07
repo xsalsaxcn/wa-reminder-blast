@@ -871,6 +871,10 @@ const JOBS_PER_PAGE = 10
 // Snapshot rows are never passed to JobCard or to a send/detail/export endpoint.
 // Archive data stays server-side in the existing read-only archive API.
 function SnapshotHistoryCard({ job }) {
+  const obs = job.observed_metrics && job.observed_metrics.coverage === 'export_only_1000_cap_possible'
+    ? job.observed_metrics : null
+  function observed(value) { return Number(value).toLocaleString('id-ID') + '¹' }
+
   function snapNumber(value) {
     const number = Number(value)
     if (!Number.isFinite(number)) return '—'
@@ -879,15 +883,15 @@ function SnapshotHistoryCard({ job }) {
 
   const details = [
     ['Target', snapNumber(job.target)],
-    ['Sent (arsip)', snapNumber(job.sent)],
-    ['Delivered', '—'],
-    ['Read', '—'],
+    ['Sent (item arsip)', obs ? observed(obs.item_sent) : snapNumber(job.sent)],
+    ['Delivered', obs ? observed(obs.delivered) : '—'],
+    ['Read', obs ? observed(obs.read) : '—'],
     ['Failed', snapNumber(job.failed)],
     ['Interest Rate', '—'],
     ['Avg Response', '—']
   ]
   const secondary = [
-    ['Replies', snapNumber(job.replies)],
+    ['Replies', obs ? observed(obs.has_reply) : snapNumber(job.replies)],
     ['Interested', snapNumber(job.interested)],
     ['No Response', '—'],
     ['Need Response', '—'],
@@ -931,11 +935,21 @@ function SnapshotHistoryCard({ job }) {
         <p className="text-xs font-semibold text-amber-800">Biaya tercatat pada ekspor</p>
         <p className="text-sm font-black text-slate-900">{formatRupiah(job.estimated_cost_idr)}</p>
       </div>
+      {obs ? (
+        <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-950">
+          <strong>Bukti ekspor per kontak · {obs.observed_on} (bukan total final job)</strong>
+          <div className="mt-2 grid grid-cols-2 gap-2 md:grid-cols-3">
+            <span>Baris ekspor: <b>{observed(obs.export_rows)}</b></span>
+            <span>Status delivery sent: <b>{observed(obs.status_sent)}</b></span>
+            <span>Flag balasan: <b>{observed(obs.has_reply)}</b></span>
+          </div>
+          <p className="mt-2">¹ Hanya jumlah teramati di 1.000 baris CSV; ekspor mungkin dibatasi 1.000 baris. Sent (item arsip) adalah status send item, bukan Meta Accepted. Read dan Delivered adalah status per baris; Replies adalah flag balasan, bukan metrik Replies live. Target dan Failed dari ringkasan tetap belum terverifikasi.</p>
+        </div>
+      ) : null}
       <p className="mt-3 text-xs leading-relaxed text-amber-800">
-        *Angka 0 pada snapshot mungkin berarti data ekspor belum lengkap, bukan tidak ada aktivitas.
-        Delivered, Read, respons, dan Score tidak tersedia sebagai metrik terverifikasi.
-        {job.has_detail ? ' Ada ekspor detail lokal yang tidak ditampilkan di aplikasi.' : ''}
-        {' '}Tidak ada Run Background, buka detail live, atau kirim ulang untuk job arsip.
+        *Angka 0 dari ekspor ringkasan mungkin berarti belum lengkap, bukan tidak ada aktivitas.
+        {obs ? ' Angka bertanda ¹ hanyalah observasi CSV, bukan total job.' : ' Delivered, Read, dan Replies final belum tersedia sebagai metrik terverifikasi.'}
+        Tidak ada Run Background, detail live, atau kirim ulang untuk snapshot.
       </p>
     </article>
   )
