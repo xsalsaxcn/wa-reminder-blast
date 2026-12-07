@@ -867,6 +867,157 @@ function JobCard({ item, onMetricClick, onManualRunDone }) {
 
 const JOBS_PER_PAGE = 10
 
+// NOTIVA_JP_INLINE_ARCHIVE_20261207: display-only historical snapshot.
+// Separated from live rows, summary, job actions and sender/worker.
+function ArchivedHistoryInline({ filters }) {
+  const [archivePage, setArchivePage] = useState(1)
+  const [archiveData, setArchiveData] = useState(null)
+  const [archiveLoading, setArchiveLoading] = useState(false)
+  const [archiveError, setArchiveError] = useState('')
+  const updatedOnly = filters.date_basis === 'updated'
+
+  useEffect(function () {
+    if (updatedOnly) {
+      setArchiveData(null)
+      setArchiveError('')
+      setArchiveLoading(false)
+      return
+    }
+    const controller = new AbortController()
+    const params = new URLSearchParams()
+    params.set('page', String(archivePage))
+    for (const field of ['start', 'end', 'type', 'status', 'search']) {
+      if (filters[field]) params.set(field, filters[field])
+    }
+    setArchiveLoading(true)
+    setArchiveError('')
+    setArchiveData(null)
+    fetch('/api/job-performance/archive?' + params.toString(), {
+      method: 'GET',
+      cache: 'no-store',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal
+    })
+      .then(async function (response) {
+        const result = await response.json().catch(function () { return {} })
+        if (!response.ok || result.success !== true) {
+          throw new Error(result.message || 'Gagal membaca arsip historis.')
+        }
+        if (result.archive_snapshot !== true || result.is_live_data !== false ||
+            !Array.isArray(result.items) || !result.pagination ||
+            Number(result.pagination.page_size) !== 10 || result.items.length > 10) {
+          throw new Error('Format respons arsip tidak sesuai. Data tidak ditampilkan.')
+        }
+        return result
+      })
+      .then(function (result) {
+        if (!controller.signal.aborted) setArchiveData(result)
+      })
+      .catch(function (err) {
+        if (!controller.signal.aborted) {
+          setArchiveData(null)
+          setArchiveError(err.message || 'Gagal membaca arsip historis.')
+        }
+      })
+      .finally(function () {
+        if (!controller.signal.aborted) setArchiveLoading(false)
+      })
+    return function () { controller.abort() }
+  }, [archivePage, updatedOnly, filters.start, filters.end, filters.type, filters.status, filters.search])
+
+  const archivedItems = archiveData?.items || []
+  const archivePaging = archiveData?.pagination || {}
+  const filteredArchiveCount = Number(archivePaging.total_jobs || 0)
+
+  return (
+    <section id="recovered-history-inline" className="mb-6 rounded-3xl border border-amber-200 bg-amber-50/40 p-4 sm:p-5">
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-black text-slate-900">Recovered History <span className="text-sm font-semibold text-amber-800">· Snapshot historis</span></h2>
+          <p className="mt-1 text-xs leading-relaxed text-slate-600">
+            Mengikuti Date Range, Status, Type, dan Search di atas. Angka dari ekspor lama, bukan metrik live; nilai 0 mungkin belum lengkap.
+            Tidak ada pengiriman ulang, background run, detail live, atau ekspor kontak di bagian ini.
+          </p>
+        </div>
+        {!updatedOnly && !archiveLoading && !archiveError && archiveData ? (
+          <span className="rounded-full border border-amber-300 bg-white px-3 py-1.5 text-xs font-bold text-amber-900">
+            {filteredArchiveCount} job arsip sesuai filter
+          </span>
+        ) : null}
+      </div>
+      {updatedOnly ? (
+        <p className="rounded-xl border border-amber-200 bg-white p-4 text-sm text-amber-900">
+          Arsip lama hanya mempunyai tanggal dibuat (created_at), bukan updated_at.
+          Pilih <b>Tanggal dibuat (default)</b> di filter atas untuk melihat recovered history pada Date Range yang sama.
+        </p>
+      ) : null}
+      {!updatedOnly && archiveLoading ? (
+        <p className="rounded-xl bg-white p-4 text-sm text-slate-500">Memuat job arsip sesuai filter...</p>
+      ) : null}
+      {!updatedOnly && archiveError ? (
+        <p className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{archiveError}</p>
+      ) : null}
+      {!updatedOnly && !archiveLoading && !archiveError && archiveData && archivedItems.length === 0 ? (
+        <p className="rounded-xl bg-white p-4 text-sm text-slate-500">Tidak ada job arsip yang sesuai dengan filter ini.</p>
+      ) : null}
+      {!updatedOnly && !archiveLoading && !archiveError && archivedItems.length ? (
+        <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+          {archivedItems.map(function (job) {
+            const snapshotDate = new Date(job.created_at)
+            const when = Number.isFinite(snapshotDate.getTime())
+              ? snapshotDate.toLocaleString('id-ID', {
+                  timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', year: 'numeric',
+                  hour: '2-digit', minute: '2-digit'
+                }) + ' WIB'
+              : '-'
+            return (
+              <article key={job.id} className="rounded-2xl border border-amber-100 bg-white p-4 shadow-sm">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <h3 className="break-words text-base font-black text-slate-900">{job.name}</h3>
+                  <span className="rounded-full bg-amber-100 px-2.5 py-1 text-[11px] font-bold text-amber-900">SNAPSHOT · READ ONLY</span>
+                </div>
+                <p className="mt-1 text-xs text-slate-500">{when} · {job.type} · status saat ekspor: {job.status}</p>
+                <p className="mt-1 break-all text-[11px] text-slate-400">{job.id}</p>
+                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {[
+                    ['Target tercatat', job.target],
+                    ['Sent tercatat', job.sent],
+                    ['Failed tercatat', job.failed],
+                    ['Replies tercatat', job.replies]
+                  ].map(function (metric) {
+                    return (
+                      <div key={metric[0]} className="rounded-xl bg-slate-50 p-2.5">
+                        <p className="text-[11px] text-slate-500">{metric[0]}</p>
+                        <p className="mt-1 text-base font-bold text-slate-900">{toNumber(metric[1]).toLocaleString('id-ID')}</p>
+                      </div>
+                    )
+                  })}
+                </div>
+                <p className="mt-3 text-xs text-slate-500">
+                  Biaya pada snapshot: {formatRupiah(job.estimated_cost_idr)} · Ekspor detail lokal: {job.has_detail ? 'Ada, tidak ditampilkan online' : 'Tidak ditemukan'}
+                </p>
+              </article>
+            )
+          })}
+        </div>
+      ) : null}
+      {!updatedOnly && !archiveLoading && !archiveError && archiveData && filteredArchiveCount > 0 ? (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white p-3 text-sm text-slate-600">
+          <span>Arsip: {filteredArchiveCount} job · 10 job per halaman (terpisah dari halaman live)</span>
+          <div className="flex items-center gap-2">
+            <button type="button" disabled={!archivePaging.has_prev} onClick={() => setArchivePage((p) => Math.max(1, p - 1))}
+              className="rounded-lg border border-slate-200 px-3 py-2 font-bold disabled:opacity-40">Sebelumnya</button>
+            <span className="text-xs font-bold">{archivePaging.page} / {archivePaging.total_pages}</span>
+            <button type="button" disabled={!archivePaging.has_next} onClick={() => setArchivePage((p) => p + 1)}
+              className="rounded-lg bg-slate-900 px-3 py-2 font-bold text-white disabled:opacity-40">Berikutnya</button>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  )
+}
+
 export default function JobPerformancePage() {
   const [rows, setRows] = useState([])
   const [summary, setSummary] = useState(null)
@@ -1409,6 +1560,16 @@ export default function JobPerformancePage() {
             <MetricCard label="Avg Response" value={safeSummary.avgResponseTime} />
             <MetricCard label="Est. Cost" value={formatRupiah(safeSummary.cost)} />
           </section>
+
+          {/* NOTIVA_JP_INLINE_ARCHIVE_20261207: same filters, separate immutable snapshot metrics. */}
+          <ArchivedHistoryInline
+            key={[filters.start, filters.end, filters.date_basis, filters.type, filters.status, filters.search].join('|')}
+            filters={filters}
+          />
+
+          <div className="mb-3 text-sm font-bold text-slate-700">
+            Job Performance Live <span className="text-xs font-normal text-slate-500">· metrik dan aksi pengiriman asli tidak berubah</span>
+          </div>
 
           {error ? (
             <div className="mb-5 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
