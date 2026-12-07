@@ -1227,6 +1227,10 @@ export default function JobPerformancePage() {
             </div>
 
             <div className="flex flex-wrap gap-2">
+              {/* ARCHIVED HISTORY V1 — separate snapshot, never blended into live metrics */}
+              <Link href="/job-performance-archive" className="rounded-2xl border border-amber-300 bg-amber-50 px-5 py-3 text-sm font-bold text-amber-900 hover:bg-amber-100">
+                Arsip History (Snapshot)
+              </Link>
               <button
                 type="button"
                 onClick={exportCsv}
