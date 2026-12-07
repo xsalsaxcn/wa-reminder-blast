@@ -894,18 +894,26 @@ export default function JobPerformancePage() {
     status: '',
     search: ''
   })
+  // JP_HISTORY_UI_SAFE_V1: inputs are drafts; only Apply/All History call the API.
+  const [draftFilters, setDraftFilters] = useState({
+    start: '',
+    end: '',
+    type: '',
+    status: '',
+    search: ''
+  })
 
   const listRequestInFlightRef = useRef(false)
   const listRequestSequenceRef = useRef(0)
 
-  function buildQuery(targetPage = page, includePaging = true) {
+  function buildQuery(targetPage = page, includePaging = true, activeFilters = filters) {
     const params = new URLSearchParams()
 
-    if (filters.start) params.set('start', filters.start)
-    if (filters.end) params.set('end', filters.end)
-    if (filters.type) params.set('type', filters.type)
-    if (filters.status) params.set('status', filters.status)
-    if (filters.search) params.set('search', filters.search)
+    if (activeFilters.start) params.set('start', activeFilters.start)
+    if (activeFilters.end) params.set('end', activeFilters.end)
+    if (activeFilters.type) params.set('type', activeFilters.type)
+    if (activeFilters.status) params.set('status', activeFilters.status)
+    if (activeFilters.search) params.set('search', activeFilters.search)
 
     if (includePaging) {
       params.set(
@@ -922,6 +930,7 @@ export default function JobPerformancePage() {
 
   async function loadData(nextPage = page, options = {}) {
     const silent = Boolean(options?.silent)
+    const requestFilters = options?.filterOverride || filters
 
     if (silent && listRequestInFlightRef.current) {
       return
@@ -942,7 +951,7 @@ export default function JobPerformancePage() {
     }, 30000)
 
     try {
-      const response = await fetch('/api/job-performance/list?' + buildQuery(nextPage, true), {
+      const response = await fetch('/api/job-performance/list?' + buildQuery(nextPage, true, requestFilters), {
         method: 'GET',
         headers: {
           Accept: 'application/json'
@@ -1025,6 +1034,38 @@ export default function JobPerformancePage() {
     }
   }
 
+  // JP_HISTORY_UI_SAFE_V1: no request until staff explicitly applies filters.
+  function applyHistoryFilters(nextFilters = draftFilters) {
+    const selected = {
+      start: nextFilters.start || '',
+      end: nextFilters.end || '',
+      type: nextFilters.type || '',
+      status: nextFilters.status || '',
+      search: (nextFilters.search || '').trim()
+    }
+
+    if (selected.start && selected.end && selected.start > selected.end) {
+      setError('Tanggal Start tidak boleh lebih besar dari End.')
+      return
+    }
+
+    setFilters(selected)
+    void loadData(1, { filterOverride: selected })
+  }
+
+  function showAllHistory() {
+    const allDates = {
+      start: '',
+      end: '',
+      type: '',
+      status: '',
+      search: ''
+    }
+
+    setDraftFilters(allDates)
+    applyHistoryFilters(allDates)
+  }
+
   async function openMetricDetail(item, bucket) {
     if (!item.id) {
       setDetail({
@@ -1087,6 +1128,7 @@ export default function JobPerformancePage() {
 
   useEffect(function () {
     const timer = window.setInterval(function () {
+      if (typeof document !== 'undefined' && document.hidden) return
       loadData(page, { silent: true })
     }, 60000)
 
@@ -1205,10 +1247,10 @@ export default function JobPerformancePage() {
               </label>
               <input
                 type="date"
-                value={filters.start}
+                value={draftFilters.start}
                 onChange={function (e) {
-                  setFilters({
-                    ...filters,
+                  setDraftFilters({
+                    ...draftFilters,
                     start: e.target.value
                   })
                 }}
@@ -1222,10 +1264,10 @@ export default function JobPerformancePage() {
               </label>
               <input
                 type="date"
-                value={filters.end}
+                value={draftFilters.end}
                 onChange={function (e) {
-                  setFilters({
-                    ...filters,
+                  setDraftFilters({
+                    ...draftFilters,
                     end: e.target.value
                   })
                 }}
@@ -1238,10 +1280,10 @@ export default function JobPerformancePage() {
                 Type
               </label>
               <select
-                value={filters.type}
+                value={draftFilters.type}
                 onChange={function (e) {
-                  setFilters({
-                    ...filters,
+                  setDraftFilters({
+                    ...draftFilters,
                     type: e.target.value
                   })
                 }}
@@ -1258,10 +1300,10 @@ export default function JobPerformancePage() {
                 Status
               </label>
               <select
-                value={filters.status}
+                value={draftFilters.status}
                 onChange={function (e) {
-                  setFilters({
-                    ...filters,
+                  setDraftFilters({
+                    ...draftFilters,
                     status: e.target.value
                   })
                 }}
@@ -1282,21 +1324,47 @@ export default function JobPerformancePage() {
               </label>
               <input
                 type="text"
-                value={filters.search}
+                value={draftFilters.search}
                 onChange={function (e) {
-                  setFilters({
-                    ...filters,
+                  setDraftFilters({
+                    ...draftFilters,
                     search: e.target.value
                   })
                 }}
                 onKeyDown={function (e) {
-                  if (e.key === 'Enter') loadData(1)
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    applyHistoryFilters()
+                  }
                 }}
                 placeholder="Cari job..."
                 className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none"
               />
             </div>
           </section>
+
+          <div className="mb-5 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => applyHistoryFilters()}
+              className="rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-bold text-white hover:bg-slate-700"
+            >
+              Terapkan Filter
+            </button>
+            <button
+              type="button"
+              onClick={showAllHistory}
+              className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-bold text-emerald-800 hover:bg-emerald-100"
+            >
+              Tampilkan Semua History
+            </button>
+            <p className="text-xs text-slate-500">
+              {filters.start || filters.end
+                ? `Periode aktif: ${filters.start || 'Awal'} sampai ${filters.end || 'Sekarang'}`
+                : 'Periode aktif: Semua tanggal'}
+              {' · '}{pagination.total_jobs} job · 10 job per halaman
+            </p>
+          </div>
 
           <section className="mb-5 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-11">
             <MetricCard label="Jobs" value={safeSummary.jobs} />
@@ -1326,7 +1394,9 @@ export default function JobPerformancePage() {
 
           {!loading && !items.length ? (
             <div className="rounded-3xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
-              Belum ada data job performance.
+              {filters.start || filters.end || filters.type || filters.status || filters.search
+                ? 'Tidak ada job yang cocok dengan filter aktif. Klik Tampilkan Semua History untuk melihat seluruh tanggal.'
+                : 'Tidak ada job di sumber Job Performance untuk semua tanggal.'}
             </div>
           ) : null}
 
